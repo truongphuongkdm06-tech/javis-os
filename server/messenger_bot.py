@@ -1328,6 +1328,7 @@ class MessengerBot(HangLuot):
         self._show_notes()
 
     async def _on_event(self, ev, instagram: bool = False, standby: bool = False, filed_only: bool = False):
+        received_at = time.time()
         msg = ev.get("message") or {}
         mid = msg.get("mid") or (ev.get("postback") or {}).get("mid") or ""
         if self._stop or self._seen_before(mid):
@@ -1340,12 +1341,12 @@ class MessengerBot(HangLuot):
         if instagram and not instagram_of(self.account_id).get("on"):
             return
         chat = (IG_PREFIX + sender) if instagram else sender
-        if await asyncio.to_thread(self._stored, chat, mid):
-            return
-        # Issue #2101: until the message is dispatched, a turn gathering this chat waits for it (its photo may still be
-        # downloading, its voice being heard), so a burst of messages gets one reply.
+        # Keep the arrival order and start gathering before an inbox lookup, download or transcription can delay a message.
         with self.arriving(chat):
-            await self._receive(ev, msg, mid, sender, chat, instagram, standby, filed_only)
+            if await asyncio.to_thread(self._stored, chat, mid):
+                return
+            await self._receive(ev, msg, mid, sender, chat, instagram, received_at=received_at,
+                                standby=standby, filed_only=filed_only)
 
     async def _is_late(self, client, ev, received_at: float) -> bool:
         """The webhook came LATE_REPLY_S after the customer wrote: Meta retrying after Javis was down. Only a dedicated
@@ -1365,10 +1366,10 @@ class MessengerBot(HangLuot):
             await self._graph_read(client, self.page_id, {"fields": "id"})
         return late()
 
-    async def _receive(self, ev, msg, mid, sender, chat, instagram, standby=False, filed_only=False):
+    async def _receive(self, ev, msg, mid, sender, chat, instagram, *, received_at, standby=False, filed_only=False):
         """One accepted customer message: who sent it, its text (attachments downloaded or heard), then the turn.
         `filed_only`: the bot is not running yet (`_WAITING`), so the message goes to the inbox with no turn."""
-        received_at = self.last_inbound = time.time()
+        self.last_inbound = max(self.last_inbound, received_at)
         client = self._client or httpx.AsyncClient(timeout=httpx.Timeout(60.0))
         self._client = client
         late = await self._is_late(client, ev, received_at)
