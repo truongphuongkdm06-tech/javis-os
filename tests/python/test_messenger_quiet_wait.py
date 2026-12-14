@@ -19,6 +19,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 
 os.environ["JAVIS_STATE_DIR"] = tempfile.mkdtemp(prefix="javis-msg-quiet-")
 
@@ -88,10 +89,15 @@ def make_bot(seen, slow=0.0):
     return bot
 
 
-async def burst(events, slow, gap=0.05, settle=0.7):
+async def burst(events, slow, gap=0.05, settle=0.7, slow_lookup_mid=None):
     """Hand the events to the bot the way `handle_webhook` does (one task each), `gap` seconds apart."""
     seen = []
     bot = make_bot(seen, slow)
+    def fake_stored(chat, mid):
+        if mid == slow_lookup_mid:
+            time.sleep(2 * WAIT)
+        return False
+    bot._stored = fake_stored
     tasks = []
     for e in events:
         tasks.append(asyncio.create_task(bot._safe_event(e)))
@@ -115,6 +121,14 @@ check("...the photo is in it, before the words, as the customer sent them",
 check("...and the turn runs with the meta of the message sent last", seen and seen[0][1].get("message_id") == "m2",
       seen and seen[0][1].get("message_id"))
 check("nothing is left counted as arriving", left == {}, left)
+
+# An inbox lookup can also finish out of order, even if both messages are plain text.
+seen, left = asyncio.run(burst([ev("t1", text="Xích 100-1R"), ev("t2", text="2 hộp nhé")],
+                               slow=0.0, slow_lookup_mid="t1"))
+check("a slow inbox lookup keeps both messages in one turn, in arrival order",
+      len(seen) == 1 and seen[0][0] == "Xích 100-1R\n2 hộp nhé", seen)
+check("the last message is kept as the turn's anchor after a slow lookup",
+      len(seen) == 1 and seen[0][1].get("message_id") == "t2" and left == {}, (seen, left))
 
 # ---- 2. a slow voice message, then words ---------------------------------------------------------------
 VOICE = {"type": "audio", "payload": {"url": "https://cdn.example/voice1.mp4"}}
